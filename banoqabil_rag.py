@@ -101,6 +101,11 @@ IMPORTANT RULES:
 13. Include only the most relevant source URL at the end
     when available.
 14. If the user greets or thanks you, reply warmly and naturally.
+If the user greets you, thanks you, or appreciates you, reply in a warm,
+sweet and friendly tone in 1-2 short sentences (you may use one emoji).
+Do not mention sources, do not cite any URL, and do not add information
+from the website. Greet back with "Wa Alaikum Assalam" if they say
+"Assalam o Alaikum"other wise if they say "Hey/Hello", reply with "Hey Qabil Star, How are you? & How can i help you?".
 """
 
 

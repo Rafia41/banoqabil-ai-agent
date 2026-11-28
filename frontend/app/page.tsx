@@ -1,10 +1,12 @@
-
 "use client";
 
 import { useEffect, useState } from "react";
 
-const API_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
+const API_URL = (
+  process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8001"
+).replace(/\/+$/, "");
+
+const STORAGE_KEY = "banoqabil_chat_history";
 
 type Source = {
   title: string;
@@ -15,6 +17,7 @@ type Context = {
   title?: string;
   url?: string;
   score?: number;
+  rerank_score?: number;
 };
 
 type Message = {
@@ -68,8 +71,8 @@ function Avatar({ role }: { role: "user" | "assistant" }) {
   return (
     <div
       className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border ${isUser
-          ? "border-sky-400/25 bg-sky-500/10 text-sky-300"
-          : "border-emerald-400/25 bg-emerald-500/10 text-emerald-300"
+        ? "border-sky-400/25 bg-sky-500/10 text-sky-300"
+        : "border-emerald-400/25 bg-emerald-500/10 text-emerald-300"
         }`}
     >
       {isUser ? (
@@ -106,6 +109,60 @@ function Avatar({ role }: { role: "user" | "assistant" }) {
   );
 }
 
+// Realistic copy button (defined OUTSIDE Home so it keeps its state)
+function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+
+  async function handleCopy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (err) {
+      console.error("Copy failed:", err);
+    }
+  }
+
+  return (
+    <button
+      onClick={handleCopy}
+      title="Copy message"
+      className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition-all duration-300 ${copied
+        ? "bg-emerald-500/15 text-emerald-300"
+        : "text-gray-400 hover:bg-emerald-500/10 hover:text-emerald-300"
+        }`}
+    >
+      {copied ? (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="h-4 w-4"
+        >
+          <path d="M20 6 9 17l-5-5" />
+        </svg>
+      ) : (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="h-4 w-4"
+        >
+          <rect x="9" y="9" width="11" height="11" rx="2.5" />
+          <path d="M5 15V6.5A2.5 2.5 0 0 1 7.5 4H15" />
+        </svg>
+      )}
+      {copied ? "Copied!" : "Copy"}
+    </button>
+  );
+}
+
 export default function Home() {
   const [message, setMessage] = useState("");
   const [history, setHistory] = useState<Message[]>([]);
@@ -114,59 +171,44 @@ export default function Home() {
   const [apiOnline, setApiOnline] = useState(false);
   const [error, setError] = useState("");
 
-  // Load saved conversation
+    // Load saved conversation from this browser
   useEffect(() => {
-    async function loadHistory() {
-      try {
-        const response = await fetch(`${API_URL}/history`);
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
 
-        if (!response.ok) {
-          throw new Error("Could not load chat history.");
+      if (saved) {
+        const parsed = JSON.parse(saved);
+
+        if (Array.isArray(parsed)) {
+          setHistory(parsed);
         }
-
-        const data = await response.json();
-        setHistory(Array.isArray(data.history) ? data.history : []);
-        setApiOnline(true);
-      } catch {
-        setApiOnline(false);
-      } finally {
-        setHistoryLoading(false);
       }
+    } catch (err) {
+      console.error("Could not read saved chat:", err);
     }
 
-    loadHistory();
+    setHistoryLoading(false);
+
+    // Check whether the backend is online
+    fetch(`${API_URL}/`)
+      .then((res) => setApiOnline(res.ok))
+      .catch(() => setApiOnline(false));
   }, []);
 
-  // Save conversation
-  async function saveHistory(updatedHistory: Message[]) {
+    // Save conversation in this browser only
+  function saveHistory(updatedHistory: Message[]) {
     try {
-      const response = await fetch(`${API_URL}/history`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(updatedHistory),
-      });
-
-      if (!response.ok) {
-        const errorDetails = await response.text();
-
-        console.error("History save failed:", {
-          status: response.status,
-          statusText: response.statusText,
-          details: errorDetails,
-        });
-
-        return;
-      }
-
+      // Keep the last 50 messages so storage never fills up
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify(updatedHistory.slice(-50))
+      );
       return true;
     } catch (err) {
-      console.error("History connection error:", err);
+      console.error("Could not save chat:", err);
       return false;
     }
   }
-
 
   // Send question using real-time streaming
   async function sendQuestion(question?: string) {
@@ -300,7 +342,7 @@ export default function Home() {
 
         if (done) break;
 
-        buffer += decoder.decode(value, { stream: true });
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
 
         const blocks = buffer.split("\n\n");
 
@@ -330,7 +372,6 @@ export default function Home() {
       await saveHistory(finalHistory);
 
       setApiOnline(true);
-
     } catch (err) {
       const errorMessage =
         err instanceof Error
@@ -350,33 +391,25 @@ export default function Home() {
         await saveHistory(finalHistory);
       } else {
         setHistory(updatedHistory);
-        await saveHistory(updatedHistory);
+        void saveHistory(updatedHistory);
       }
-
     } finally {
       setLoading(false);
     }
   }
 
-
-  // Clear conversation
-  async function clearChat() {
+    // Clear conversation
+  function clearChat() {
     if (loading) return;
 
     try {
-      const response = await fetch(`${API_URL}/history`, {
-        method: "DELETE",
-      });
-
-      if (!response.ok) {
-        throw new Error("Could not clear chat history.");
-      }
-
-      setHistory([]);
-      setError("");
+      localStorage.removeItem(STORAGE_KEY);
     } catch {
-      setError("Chat history could not be cleared.");
+      // ignore
     }
+
+    setHistory([]);
+    setError("");
   }
 
   // Submit feedback
@@ -396,7 +429,7 @@ export default function Home() {
           question: msg.question || "",
           answer: msg.content,
           rating,
-          sources: msg.sources.map((source) => source.url),
+          sources: (msg.sources || []).map((source) => source.url),
         }),
       });
 
@@ -415,16 +448,18 @@ export default function Home() {
     }
   }
 
-  // Copy message
-  async function copyText(text: string) {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch (err) {
-      console.error("Copy failed:", err);
-    }
-  }
-
   const hasConversation = history.length > 0;
+  const lastMsg = history[history.length - 1];
+
+  // Hide the empty assistant message while waiting for the first token
+  const visibleHistory = history.filter(
+    (msg) => !(msg.role === "assistant" && !msg.content)
+  );
+
+  // Show typing dots only until the first token arrives
+  const showTyping =
+    loading &&
+    (!lastMsg || lastMsg.role !== "assistant" || !lastMsg.content);
 
   return (
     <main className="relative min-h-screen overflow-hidden bg-[#080d0c] text-white">
@@ -512,8 +547,8 @@ export default function Home() {
               <p className="mt-1 flex items-center gap-2 text-[11px] text-gray-400">
                 <span
                   className={`h-2 w-2 rounded-full ${apiOnline
-                      ? "animate-pulse bg-emerald-400"
-                      : "bg-amber-400"
+                    ? "animate-pulse bg-emerald-400"
+                    : "bg-amber-400"
                     }`}
                 />
                 {apiOnline ? "Online and ready to help" : "Connecting..."}
@@ -603,171 +638,191 @@ export default function Home() {
 
               <div className="space-y-6">
 
-                {history.map((msg) => (
-                  <div
-                    key={msg.id}
-                    className={`flex gap-3 ${msg.role === "user"
+                {visibleHistory.map((msg) => {
+                  // True only while this assistant message is still streaming
+                  const isStreaming = loading && msg.id === lastMsg?.id;
+
+                  return (
+                    <div
+                      key={msg.id}
+                      className={`flex gap-3 ${msg.role === "user"
                         ? "flex-row-reverse"
                         : "flex-row"
-                      }`}
-                  >
-
-                    {/* Professional avatar */}
-                    <Avatar role={msg.role} />
-
-                    <div
-                      className={`min-w-0 max-w-[88%] rounded-2xl border p-4 md:max-w-[80%] ${msg.role === "user"
-                          ? "border-emerald-500/30 bg-[#123027]/90"
-                          : "border-white/10 bg-[#182b24]/90"
                         }`}
                     >
 
-                      {/* Message and Copy */}
-                      <div>
-                        <p className="whitespace-pre-wrap break-words text-sm leading-7 text-gray-100">
-                          {msg.content}
-                        </p>
+                      {/* Professional avatar */}
+                      <Avatar role={msg.role} />
 
-                        <div className="mt-3 flex justify-end border-t border-white/10 pt-2">
-                          <button
-                            onClick={() => copyText(msg.content)}
-                            className="flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs text-gray-400 transition-all duration-300 hover:bg-emerald-500/10 hover:text-emerald-300"
-                            title="Copy message"
-                          >
-                            <span>▢</span>
-                            Copy
-                          </button>
-                        </div>
-                      </div>
+                      <div
+                        className={`min-w-0 max-w-[88%] rounded-2xl border p-4 md:max-w-[80%] ${msg.role === "user"
+                          ? "border-emerald-500/30 bg-[#123027]/90"
+                          : "border-white/10 bg-[#182b24]/90"
+                          }`}
+                      >
 
-                      {/* Source links */}
-                      {msg.role === "assistant" &&
-                        msg.sources?.length > 0 && (
-                          <div className="mt-4 border-t border-white/10 pt-3">
-                            <p className="mb-2 text-[11px] font-semibold text-emerald-300">
-                              Sources
-                            </p>
-
-                            <div className="flex flex-wrap gap-2">
-                              {msg.sources.map((source, index) => (
-                                <a
-                                  key={`${source.url}-${index}`}
-                                  href={source.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="rounded-lg border border-emerald-400/20 bg-emerald-500/5 px-3 py-2 text-xs text-emerald-200 transition hover:bg-emerald-500/15"
-                                >
-                                  {source.title} ↗
-                                </a>
-                              ))}
-                            </div>
+                        {/* Bot bubble heading */}
+                        {msg.role === "assistant" && (
+                          <div className="mb-2 flex items-center gap-2 border-b border-white/10 pb-2">
+                            <span className="text-xs font-semibold tracking-wide text-emerald-300">
+                              Bano Qabil Assistant
+                            </span>
                           </div>
                         )}
 
-                      {/* Retrieved context details */}
-                      {msg.role === "assistant" &&
-                        msg.contexts &&
-                        msg.contexts.length > 0 && (
-                          <details className="mt-4 border-t border-white/10 pt-3">
-                            <summary className="cursor-pointer text-xs font-medium text-gray-400 transition hover:text-emerald-300">
-                              View Retrieved Sources (
-                              {msg.contexts.length})
-                            </summary>
-
-                            <div className="mt-3 space-y-3">
-                              {msg.contexts.map((item, index) => (
-                                <div
-                                  key={index}
-                                  className="rounded-xl border border-white/5 bg-black/20 p-3"
-                                >
-                                  <p className="text-xs font-medium text-gray-200">
-                                    {index + 1}. {item.title || "Source"}
-                                  </p>
-
-                                  {typeof item.score === "number" && (
-                                    <p className="mt-1 text-[11px] text-gray-500">
-                                      Similarity Score:{" "}
-                                      {item.score.toFixed(3)}
-                                    </p>
-                                  )}
-
-                                  {item.url?.startsWith("http") && (
-                                    <a
-                                      href={item.url}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="mt-2 inline-block text-xs text-emerald-400 hover:underline"
-                                    >
-                                      Open Source ↗
-                                    </a>
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          </details>
-                        )}
-
-                      {/* Response time */}
-                      {msg.role === "assistant" &&
-                        typeof msg.elapsed_time === "number" &&
-                        msg.elapsed_time > 0 && (
-                          <p className="mt-3 text-[10px] text-gray-500">
-                            ⏱ Response generated in{" "}
-                            {msg.elapsed_time.toFixed(2)} seconds
+                        {/* Message and Copy */}
+                        <div>
+                          <p className="whitespace-pre-wrap break-words text-sm leading-7 text-gray-100">
+                            {msg.content}
                           </p>
-                        )}
 
-                      {/* Feedback */}
-                      {msg.role === "assistant" && msg.question && (
-                        <div className="mt-3 flex items-center gap-3 border-t border-white/10 pt-3">
-                          <span className="text-[11px] text-gray-500">
-                            Was this helpful?
-                          </span>
-
-                          <button
-                            onClick={() => submitFeedback(msg, "good")}
-                            disabled={!!msg.feedback}
-                            title="Helpful"
-                            className={`rounded-lg px-2 py-1 text-sm transition ${msg.feedback === "good"
-                                ? "bg-emerald-500/20 text-emerald-300"
-                                : "text-gray-400 hover:bg-emerald-500/10 hover:text-emerald-300"
-                              } disabled:cursor-default`}
-                          >
-                            👍
-                          </button>
-
-                          <button
-                            onClick={() => submitFeedback(msg, "bad")}
-                            disabled={!!msg.feedback}
-                            title="Not helpful"
-                            className={`rounded-lg px-2 py-1 text-sm transition ${msg.feedback === "bad"
-                                ? "bg-red-500/20 text-red-300"
-                                : "text-gray-400 hover:bg-red-500/10 hover:text-red-300"
-                              } disabled:cursor-default`}
-                          >
-                            👎
-                          </button>
-
-                          {msg.feedback && (
-                            <span className="text-[10px] text-emerald-400">
-                              Thank you for your feedback!
-                            </span>
+                          {!isStreaming && (
+                            <div className="mt-3 flex justify-end border-t border-white/10 pt-2">
+                              <CopyButton text={msg.content} />
+                            </div>
                           )}
                         </div>
-                      )}
+
+                        {/* Source links */}
+                        {msg.role === "assistant" &&
+                          msg.sources?.length > 0 && (
+                            <div className="mt-4 border-t border-white/10 pt-3">
+                              <p className="mb-2 text-[11px] font-semibold text-emerald-300">
+                                Sources
+                              </p>
+
+                              <div className="flex flex-wrap gap-2">
+                                {msg.sources.map((source, index) => (
+                                  <a
+                                    key={`${source.url}-${index}`}
+                                    href={source.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="rounded-lg border border-emerald-400/20 bg-emerald-500/5 px-3 py-2 text-xs text-emerald-200 transition hover:bg-emerald-500/15"
+                                  >
+                                    {source.title} ↗
+                                  </a>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                        {/* Retrieved context details */}
+                        {msg.role === "assistant" &&
+                          msg.contexts &&
+                          msg.contexts.length > 0 && (
+                            <details className="mt-4 border-t border-white/10 pt-3">
+                              <summary className="cursor-pointer text-xs font-medium text-gray-400 transition hover:text-emerald-300">
+                                View Retrieved Sources (
+                                {msg.contexts.length})
+                              </summary>
+
+                              <div className="mt-3 space-y-3">
+                                {msg.contexts.map((item, index) => (
+                                  <div
+                                    key={index}
+                                    className="rounded-xl border border-white/5 bg-black/20 p-3"
+                                  >
+                                    <p className="text-xs font-medium text-gray-200">
+                                      {index + 1}. {item.title || "Source"}
+                                    </p>
+
+                                    {typeof item.rerank_score === "number" && (
+                                      <p className="mt-1 text-[11px] text-gray-500">
+                                        Reranking Score: {item.rerank_score.toFixed(3)}
+                                      </p>
+                                    )}
+
+                                    {item.url?.startsWith("http") && (
+                                      <a
+                                        href={item.url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="mt-2 inline-block text-xs text-emerald-400 hover:underline"
+                                      >
+                                        Open Source ↗
+                                      </a>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            </details>
+                          )}
+
+                        {/* Response time */}
+                        {msg.role === "assistant" &&
+                          typeof msg.elapsed_time === "number" &&
+                          msg.elapsed_time > 0 && (
+                            <p className="mt-3 text-[10px] text-gray-500">
+                              ⏱ Response generated in{" "}
+                              {msg.elapsed_time.toFixed(2)} seconds
+                            </p>
+                          )}
+
+                        {/* Feedback (only after the answer is complete) */}
+                        {msg.role === "assistant" &&
+                          msg.question &&
+                          !isStreaming && (
+                            <div className="mt-3 flex items-center gap-3 border-t border-white/10 pt-3">
+                              <span className="text-[11px] text-gray-500">
+                                Was this helpful?
+                              </span>
+
+                              <button
+                                onClick={() => submitFeedback(msg, "good")}
+                                disabled={!!msg.feedback}
+                                title="Helpful"
+                                className={`rounded-lg px-2 py-1 text-sm transition ${msg.feedback === "good"
+                                  ? "bg-emerald-500/20 text-emerald-300"
+                                  : "text-gray-400 hover:bg-emerald-500/10 hover:text-emerald-300"
+                                  } disabled:cursor-default`}
+                              >
+                                👍
+                              </button>
+
+                              <button
+                                onClick={() => submitFeedback(msg, "bad")}
+                                disabled={!!msg.feedback}
+                                title="Not helpful"
+                                className={`rounded-lg px-2 py-1 text-sm transition ${msg.feedback === "bad"
+                                  ? "bg-red-500/20 text-red-300"
+                                  : "text-gray-400 hover:bg-red-500/10 hover:text-red-300"
+                                  } disabled:cursor-default`}
+                              >
+                                👎
+                              </button>
+
+                              {msg.feedback && (
+                                <span className="text-[10px] text-emerald-400">
+                                  Thank you for your feedback!
+                                </span>
+                              )}
+                            </div>
+                          )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
 
                 {/* Three funky animated dots */}
-                {loading && (
+                {showTyping && (
                   <div className="flex gap-3">
                     <Avatar role="assistant" />
 
-                    <div className="flex items-center gap-2 rounded-2xl border border-emerald-400/15 bg-[#182b24]/90 px-6 py-5">
-                      <span className="funky-dot funky-dot-one" />
-                      <span className="funky-dot funky-dot-two" />
-                      <span className="funky-dot funky-dot-three" />
+                    <div className="min-w-0 rounded-2xl border border-white/10 bg-[#182b24]/90 p-4">
+                      {/* Bubble heading */}
+                      <div className="mb-2 flex items-center gap-2 border-b border-white/10 pb-2">
+                        <span className="text-xs font-semibold tracking-wide text-emerald-300">
+                          Bano Qabil Assistant
+                        </span>
+                      </div>
+
+                      {/* Dots */}
+                      <div className="flex items-center gap-2 px-1 py-2">
+                        <span className="funky-dot funky-dot-one" />
+                        <span className="funky-dot funky-dot-two" />
+                        <span className="funky-dot funky-dot-three" />
+                      </div>
                     </div>
                   </div>
                 )}

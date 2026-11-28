@@ -28,8 +28,12 @@
 # pypdf==4.2.0                      # used by PyPDFLoader
 
 
-streamlit
+fastapi
+uvicorn[standard]
 python-dotenv
-google-genai
 pinecone
+pinecone-text
 sentence-transformers
+langchain-openai
+pydantic
+groq
